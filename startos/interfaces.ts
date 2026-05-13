@@ -8,14 +8,14 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
     protocol: 'http',
   })
   const ui = sdk.createInterface(effects, {
-    name: i18n('Web UI'),
+    name: i18n('Watcher Status'),
     id: 'ui',
-    description: i18n('The web interface of Hello World'),
+    description: i18n('The status endpoint for RoboSats Watcher'),
     type: 'ui',
     masked: false,
     schemeOverride: null,
     username: null,
-    path: '',
+    path: '/status',
     query: {},
   })
 

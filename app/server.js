@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
+import dgram from "node:dgram";
+import dns from "node:dns";
 
 const DEFAULT_CONFIG_PATH = new URL("./config.json", import.meta.url);
 const STATUS_LABELS = {
@@ -127,16 +129,22 @@ function extractToken(config) {
 async function fetchJson(url, token, config) {
   const parsed = new URL(url);
   const client = parsed.protocol === "https:" ? https : http;
+  const target = await resolveRequestTarget(parsed, config.timeoutMs);
 
   return new Promise((resolve, reject) => {
     const request = client.request(
-      parsed,
       {
+        protocol: parsed.protocol,
+        hostname: target.hostname,
+        port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
         method: "GET",
         timeout: config.timeoutMs,
         rejectUnauthorized: config.rejectUnauthorized,
+        servername: parsed.hostname,
         headers: {
           Accept: "application/json",
+          Host: parsed.host,
           Authorization: `Token ${token}`
         }
       },
@@ -172,17 +180,172 @@ async function fetchJson(url, token, config) {
   });
 }
 
+async function resolveRequestTarget(parsedUrl, timeoutMs) {
+  if (!parsedUrl.hostname.endsWith(".local")) {
+    return { hostname: parsedUrl.hostname };
+  }
+
+  const hostname = await resolveMdnsA(parsedUrl.hostname, Math.min(timeoutMs, 5000));
+  return { hostname };
+}
+
+function encodeMdnsName(name) {
+  const labels = name.replace(/\.$/, "").split(".");
+  const bytes = [];
+  for (const label of labels) {
+    const labelBytes = Buffer.from(label, "utf8");
+    bytes.push(labelBytes.length, ...labelBytes);
+  }
+  bytes.push(0);
+  return Buffer.from(bytes);
+}
+
+function readMdnsName(buffer, offset, seen = new Set()) {
+  const labels = [];
+  let cursor = offset;
+  let nextOffset = offset;
+  let jumped = false;
+
+  while (cursor < buffer.length) {
+    const length = buffer[cursor];
+    if ((length & 0xc0) === 0xc0) {
+      const pointer = ((length & 0x3f) << 8) | buffer[cursor + 1];
+      if (seen.has(pointer)) throw new Error("mDNS pointer loop");
+      seen.add(pointer);
+      const pointed = readMdnsName(buffer, pointer, seen);
+      labels.push(pointed.name);
+      if (!jumped) nextOffset = cursor + 2;
+      jumped = true;
+      break;
+    }
+
+    if (length === 0) {
+      if (!jumped) nextOffset = cursor + 1;
+      break;
+    }
+
+    cursor += 1;
+    labels.push(buffer.subarray(cursor, cursor + length).toString("utf8"));
+    cursor += length;
+  }
+
+  return { name: labels.filter(Boolean).join("."), offset: nextOffset };
+}
+
+function resolveMdnsA(hostname, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    const transactionId = crypto.randomBytes(2);
+    const question = encodeMdnsName(hostname);
+    const query = Buffer.concat([
+      transactionId,
+      Buffer.from([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+      question,
+      Buffer.from([0x00, 0x01, 0x00, 0x01])
+    ]);
+
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error(`mDNS lookup timed out for ${hostname}`));
+    }, timeoutMs);
+
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      socket.close();
+      reject(error);
+    });
+
+    socket.on("message", (message) => {
+      try {
+        const qdcount = message.readUInt16BE(4);
+        const ancount = message.readUInt16BE(6);
+        let offset = 12;
+
+        for (let i = 0; i < qdcount; i += 1) {
+          offset = readMdnsName(message, offset).offset + 4;
+        }
+
+        for (let i = 0; i < ancount; i += 1) {
+          const nameInfo = readMdnsName(message, offset);
+          offset = nameInfo.offset;
+          const type = message.readUInt16BE(offset);
+          const klass = message.readUInt16BE(offset + 2) & 0x7fff;
+          const rdlength = message.readUInt16BE(offset + 8);
+          const rdataOffset = offset + 10;
+          const answerName = nameInfo.name.toLowerCase();
+
+          if (
+            type === 1 &&
+            klass === 1 &&
+            rdlength === 4 &&
+            answerName === hostname.toLowerCase()
+          ) {
+            clearTimeout(timer);
+            socket.close();
+            resolve(`${message[rdataOffset]}.${message[rdataOffset + 1]}.${message[rdataOffset + 2]}.${message[rdataOffset + 3]}`);
+            return;
+          }
+
+          offset = rdataOffset + rdlength;
+        }
+      } catch {
+        // Ignore malformed or unrelated multicast packets.
+      }
+    });
+
+    socket.bind(0, () => {
+      try {
+        socket.setMulticastTTL(255);
+        socket.send(query, 5353, "224.0.0.251");
+      } catch (error) {
+        clearTimeout(timer);
+        socket.close();
+        reject(error);
+      }
+    });
+  }).catch(async (mdnsError) => {
+    try {
+      const result = await dns.promises.lookup(hostname, { family: 4 });
+      return result.address;
+    } catch {
+      throw mdnsError;
+    }
+  });
+}
+
 async function checkCoordinator(config, coordinator, token) {
   const robotUrl = buildApiUrl(config, coordinator, "robot/");
   const robot = await fetchJson(robotUrl, token, config);
 
   if (!robot.ok || robot.body?.bad_request) {
+    const reason = robot.body?.bad_request || robot.body?.nonJsonPreview || "robot lookup failed";
+    const isUnregisteredRobot =
+      robot.body?.error_code === 7001 ||
+      reason.includes("On the first request to a RoboSats coordinator");
+
+    if (isUnregisteredRobot) {
+      return {
+        coordinator,
+        ok: true,
+        skipped: true,
+        state: "ROBOT_NOT_REGISTERED",
+        httpStatus: robot.status,
+        reason,
+        raw: {
+          robotUrl,
+          robotStatus: robot.status,
+          robotBody: robot.body,
+          robotRawText: robot.rawText
+        }
+      };
+    }
+
     return {
       coordinator,
       ok: false,
       state: "ROBOT_UNAVAILABLE",
       httpStatus: robot.status,
-      reason: robot.body?.bad_request || robot.body?.nonJsonPreview || "robot lookup failed",
+      reason,
       raw: {
         robotUrl,
         robotStatus: robot.status,
@@ -376,6 +539,14 @@ function formatStatusText(result) {
     lines.push("", "Coordinator check issues:");
     for (const check of failedChecks) {
       lines.push(`${check.coordinator}: ${check.state}${check.reason ? ` - ${check.reason}` : ""}`);
+    }
+  }
+
+  const skippedChecks = result.checks.filter((check) => check.skipped);
+  if (skippedChecks.length) {
+    lines.push("", "Skipped coordinators:");
+    for (const check of skippedChecks) {
+      lines.push(`${check.coordinator}: ${check.state}`);
     }
   }
 

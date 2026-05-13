@@ -1,6 +1,7 @@
 import { i18n } from './i18n'
 import { sdk } from './sdk'
 import { uiPort } from './utils'
+import { defaultWatcherConfig, watcherConfig } from './fileModels/config.json'
 
 export const main = sdk.setupMain(async ({ effects }) => {
   /**
@@ -8,7 +9,14 @@ export const main = sdk.setupMain(async ({ effects }) => {
    *
    * In this section, we fetch any resources or run any desired preliminary commands.
    */
-  console.info(i18n('Starting Hello World!'))
+  console.info(i18n('Starting RoboSats Watcher'))
+
+  const existingConfig = await watcherConfig.read().once()
+  if (!existingConfig) {
+    await watcherConfig.write(effects, defaultWatcherConfig, {
+      allowWriteAfterConst: true,
+    })
+  }
 
   /**
    * ======================== Daemons ========================
@@ -20,22 +28,29 @@ export const main = sdk.setupMain(async ({ effects }) => {
   return sdk.Daemons.of(effects).addDaemon('primary', {
     subcontainer: await sdk.SubContainer.of(
       effects,
-      { imageId: 'hello-world' },
+      { imageId: 'robosats-watcher' },
       sdk.Mounts.of().mountVolume({
         volumeId: 'main',
         subpath: null,
         mountpoint: '/data',
         readonly: false,
       }),
-      'hello-world-sub',
+      'robosats-watcher-sub',
     ),
-    exec: { command: ['hello-world'] },
+    exec: {
+      command: ['node', 'server.js'],
+      env: {
+        CONFIG_PATH: '/data/config.json',
+        PORT: String(uiPort),
+        LISTEN_HOST: '0.0.0.0',
+      },
+    },
     ready: {
-      display: i18n('Web Interface'),
+      display: i18n('Watcher Endpoint'),
       fn: () =>
         sdk.healthCheck.checkPortListening(effects, uiPort, {
-          successMessage: i18n('The web interface is ready'),
-          errorMessage: i18n('The web interface is not ready'),
+          successMessage: i18n('The watcher endpoint is ready'),
+          errorMessage: i18n('The watcher endpoint is not ready'),
         }),
     },
     requires: [],
