@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="icon.svg" alt="Hello World Logo" width="21%">
+  <img src="icon.svg" alt="Robosats Watcher Logo" width="21%">
 </p>
 
-# Hello World on StartOS
+# Robosats Watcher on StartOS
 
 > **Upstream repo:** <https://github.com/Start9Labs/hello-world>
 
