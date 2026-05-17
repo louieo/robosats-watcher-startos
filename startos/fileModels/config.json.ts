@@ -2,7 +2,7 @@ import { FileHelper, z } from '@start9labs/start-sdk'
 import { sdk } from '../sdk'
 
 export const defaultWatcherConfig = {
-  baseUrl: 'https://trim-toolbox.local:57710',
+  baseUrl: 'https://my-start9box.local:57710',
   network: 'mainnet',
   coordinators: ['temple', 'lake', 'moon', 'bazaar', 'freedomsats', 'alice'],
   robotToken: '',

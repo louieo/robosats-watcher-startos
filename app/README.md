@@ -27,7 +27,7 @@ Edit `config.json`:
 
 ```json
 {
-  "baseUrl": "https://trim-toolbox.local:57710",
+  "baseUrl": "https://my-start9box.local:57710",
   "network": "mainnet",
   "coordinators": ["temple", "lake", "moon", "bazaar", "freedomsats", "alice"],
   "robotToken": "paste your RoboSats robot token here",
@@ -96,7 +96,7 @@ Order ID: 86212
 Status: 3 - Waiting for taker bond
 Role: maker
 Type: SELL
-Order page: https://trim-toolbox.local:57710/order/temple/86212
+Order page: https://my-start9box.local:57710/order/temple/86212
 Amount: 100 currency 1
 Sats now: 123456
 Price now: 100000

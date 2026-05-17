@@ -32,7 +32,7 @@ const inputSpec = InputSpec.of({
       'The local StartOS RoboSats frontend URL. .local hostnames are resolved using mDNS inside the watcher.',
     required: true,
     default: defaultWatcherConfig.baseUrl,
-    placeholder: 'https://trim-toolbox.local:57710',
+    placeholder: 'https://my-start9box.local:57710',
     inputmode: 'url',
   }),
   network: Value.select({
